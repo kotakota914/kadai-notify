@@ -18,6 +18,21 @@ struct AssignmentListView: View {
     @State private var showingSettings = false
     @State private var showDone = false
 
+    @Query(sort: \Subject.name) private var subjects: [Subject]
+    @Environment(\.openURL) private var openURL
+
+    // 並び順と「もっと先」を開いているかは、次にアプリを開いたときも覚えておく(@AppStorage)
+    @AppStorage("listOrder") private var orderRaw = ListOrder.deadline.rawValue
+    @AppStorage("showFarAssignments") private var showFar = false
+    // 絞り込み(nil = すべて)
+    @State private var subjectFilter: String?   // 科目の uid
+    @State private var kindFilter: AssignmentKind?
+    @State private var rankFilter: AssignmentRank?
+    @State private var searchText = ""
+
+    private var order: ListOrder { ListOrder(rawValue: orderRaw) ?? .deadline }
+    private var isFiltering: Bool { subjectFilter != nil || kindFilter != nil || rankFilter != nil }
+
     var body: some View {
         NavigationStack {
             // TimelineView で 1 分ごとに描き直す → 開いたまま締め切りを過ぎても「期限切れ」に移る
@@ -26,9 +41,14 @@ struct AssignmentListView: View {
             }
             .navigationTitle("提出物")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button { showingImport = true } label: {
                         Label("取り込み", systemImage: "square.and.arrow.down")
+                    }
+                    // 絞り込みと並び順。何か条件を付けているときは、塗りつぶしのアイコンにする
+                    Menu { filterMenu } label: {
+                        Label("絞り込み", systemImage: isFiltering || order != .deadline
+                              ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                     }
                 }
                 // 右上: 歯車(設定)と +(追加)。書いた順に左から並ぶので、+ がいちばん右に来る
@@ -45,34 +65,137 @@ struct AssignmentListView: View {
             .sheet(isPresented: $showingNew) { AssignmentEditView(assignment: nil) }
             .sheet(item: $editing) { assignment in AssignmentEditView(assignment: assignment) }
             .sheet(isPresented: $showingImport) { ImportView() }
+            // 上に検索欄を出す
+            .searchable(text: $searchText, prompt: "課題名・科目・メモで検索")
         }
+    }
+
+    /// 絞り込みメニューの中身
+    @ViewBuilder
+    private var filterMenu: some View {
+        Picker("並び順", selection: $orderRaw) {
+            ForEach(ListOrder.allCases, id: \.self) { Text($0.label).tag($0.rawValue) }
+        }
+        Menu {
+            Picker("科目", selection: $subjectFilter) {
+                Text("すべて").tag(String?.none)
+                ForEach(subjects) { Text($0.name).tag(String?.some($0.uid.uuidString)) }
+            }
+        } label: { Label("科目で絞り込む", systemImage: "books.vertical") }
+        Menu {
+            Picker("種類", selection: $kindFilter) {
+                Text("すべて").tag(AssignmentKind?.none)
+                ForEach(AssignmentKind.allCases, id: \.self) { Text($0.label).tag(AssignmentKind?.some($0)) }
+            }
+        } label: { Label("種類で絞り込む", systemImage: "tag") }
+        Menu {
+            Picker("ランク", selection: $rankFilter) {
+                Text("すべて").tag(AssignmentRank?.none)
+                ForEach(AssignmentRank.allCases, id: \.self) {
+                    Text("\($0.label)(\($0.explanation))").tag(AssignmentRank?.some($0))
+                }
+            }
+        } label: { Label("ランクで絞り込む", systemImage: "star") }
+        if isFiltering {
+            Button(role: .destructive) { clearFilters() } label: {
+                Label("絞り込みを解除", systemImage: "xmark.circle")
+            }
+        }
+    }
+
+    private func clearFilters() {
+        subjectFilter = nil
+        kindFilter = nil
+        rankFilter = nil
+    }
+
+    /// 絞り込みと検索の条件に合うか
+    private func matches(_ assignment: Assignment) -> Bool {
+        if let subjectFilter, assignment.subject?.uid.uuidString != subjectFilter { return false }
+        if let kindFilter, assignment.kind != kindFilter { return false }
+        if let rankFilter, assignment.rank != rankFilter { return false }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty {
+            let text = [assignment.title, assignment.subject?.name ?? "", assignment.memo].joined(separator: " ")
+            if !text.localizedCaseInsensitiveContains(query) { return false }
+        }
+        return true
+    }
+
+    /// 絞り込みの中身を 1 行で。例: 「線形代数 ・ 小テスト ・ ランク S」
+    private var filterSummary: String {
+        var parts: [String] = []
+        if let subjectFilter, let subject = subjects.first(where: { $0.uid.uuidString == subjectFilter }) {
+            parts.append(subject.name)
+        }
+        if let kindFilter { parts.append(kindFilter.label) }
+        if let rankFilter { parts.append("ランク \(rankFilter.label)") }
+        return parts.joined(separator: " ・ ")
     }
 
     @ViewBuilder
     private func list(now: Date) -> some View {
         let calendar = Calendar.current
-        // 締め切りの近い順のまま、グループごとに分ける
-        let groups = Dictionary(grouping: pending) { DueGroup.group(for: $0.dueDate, now: now, calendar: calendar) }
-        let doneSorted = done.sorted { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
+        // 条件に合うものを、選んだ並び順に並べてから、締め切りまでの近さで分ける
+        let visible = pending.filter(matches).sorted {
+            order.areInOrder(rankA: $0.rank, dueA: $0.dueDate, rankB: $1.rank, dueB: $1.dueDate)
+        }
+        let groups = Dictionary(grouping: visible) { ListBucket.bucket(for: $0.dueDate, now: now, calendar: calendar) }
+        let doneSorted = done.filter(matches)
+            .sorted { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
 
         List {
             if let expiry = SigningInfo.expirationDate, expiry.timeIntervalSince(now) < 2 * 24 * 3600 {
                 Section { SigningExpiryBanner(expiry: expiry, now: now) }
             }
 
+            if isFiltering {
+                Section {
+                    HStack {
+                        Label(filterSummary, systemImage: "line.3.horizontal.decrease.circle.fill")
+                            .font(.subheadline)
+                        Spacer()
+                        Button("解除") { withAnimation { clearFilters() } }
+                            .buttonStyle(.borderless)
+                    }
+                }
+            }
+
             if pending.isEmpty {
                 ContentUnavailableView("提出物はありません",
                                        systemImage: "checkmark.seal",
                                        description: Text("右上の + で追加、左上の「取り込み」で Claude の出力から一括登録できます。"))
+            } else if visible.isEmpty {
+                ContentUnavailableView("条件に合う提出物はありません",
+                                       systemImage: "line.3.horizontal.decrease.circle",
+                                       description: Text("絞り込みや検索の条件を変えてください。"))
             }
 
-            ForEach(DueGroup.allCases, id: \.self) { group in
-                if let items = groups[group], !items.isEmpty {
-                    Section {
-                        ForEach(items) { row($0, now: now) }
-                    } header: {
-                        Text("\(group.title)(\(items.count))")
-                            .foregroundStyle(group == .overdue ? Color.red : Color.secondary)
+            ForEach(ListBucket.allCases, id: \.self) { bucket in
+                if let items = groups[bucket], !items.isEmpty {
+                    if bucket == .far {
+                        // 「もっと先」は畳んでおける(急ぎのものが埋もれないように)
+                        Section {
+                            if showFar {
+                                ForEach(items) { row($0, now: now) }
+                            }
+                        } header: {
+                            Button {
+                                withAnimation { showFar.toggle() }
+                            } label: {
+                                HStack {
+                                    Text("\(bucket.title)(\(items.count))")
+                                    Image(systemName: showFar ? "chevron.down" : "chevron.right")
+                                }
+                            }
+                        }
+                    } else {
+                        Section {
+                            ForEach(items) { row($0, now: now) }
+                        } header: {
+                            Text("\(bucket.title)(\(items.count))")
+                                .foregroundStyle(bucket == .overdue ? Color.red : (bucket == .today ? Color.orange : Color.secondary))
+                        }
                     }
                 }
             }
@@ -106,6 +229,9 @@ struct AssignmentListView: View {
                 Button { toggleDone(assignment) } label: {
                     Label(assignment.isDone ? "未完了に戻す" : "完了にする",
                           systemImage: assignment.isDone ? "arrow.uturn.backward" : "checkmark")
+                }
+                if let url = assignment.linkURL.flatMap(URL.init(string:)) {
+                    Button { openURL(url) } label: { Label("提出ページを開く", systemImage: "safari") }
                 }
             } preview: {
                 AssignmentPeekView(assignment: assignment, now: now)
@@ -179,9 +305,25 @@ struct AssignmentRow: View {
                     .font(.headline)
                     .strikethrough(assignment.isDone)
                     .foregroundStyle(assignment.isDone ? Color.secondary : Color.primary)
-                Text(DeadlineText.dateTime(assignment.dueDate, calendar: .current))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Text(DeadlineText.dateTime(assignment.dueDate, calendar: .current))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    // サブタスクがあれば「2/4」のように進み具合を出す
+                    let progress = Subtask.progress(assignment.subtasks)
+                    if progress.total > 0 {
+                        Label("\(progress.done)/\(progress.total)", systemImage: "checklist")
+                            .font(.caption)
+                            .foregroundStyle(progress.done == progress.total ? Color.green : Color.secondary)
+                            .labelStyle(.titleAndIcon)
+                    }
+                    if assignment.linkURL != nil {
+                        Image(systemName: "link")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("提出先あり")
+                    }
+                }
             }
 
             Spacer(minLength: 8)
@@ -233,6 +375,29 @@ struct AssignmentPeekView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("着手日").font(.caption.bold()).foregroundStyle(.secondary)
                     Text(DeadlineText.dateTime(start, calendar: .current)).font(.subheadline)
+                }
+            }
+
+            if !assignment.subtasks.isEmpty {
+                let progress = Subtask.progress(assignment.subtasks)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("やること(\(progress.done) / \(progress.total))").font(.caption.bold()).foregroundStyle(.secondary)
+                    ProgressView(value: Double(progress.done), total: Double(progress.total))
+                        .tint(progress.done == progress.total ? .green : .accentColor)
+                    ForEach(assignment.subtasks) { item in
+                        Label(item.title, systemImage: item.isDone ? "checkmark.circle.fill" : "circle")
+                            .font(.subheadline)
+                            .foregroundStyle(item.isDone ? Color.secondary : Color.primary)
+                    }
+                }
+            }
+
+            if let link = assignment.linkURL {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("提出先").font(.caption.bold()).foregroundStyle(.secondary)
+                    Text(URLComponents(string: link)?.host ?? link)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.accentColor)
                 }
             }
 

@@ -6,19 +6,23 @@ import KadaiCore
 struct CalendarTabView: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \Assignment.dueDate) private var assignments: [Assignment]
+    @Query(sort: \Exam.date) private var exams: [Exam]
     @State private var editing: Assignment?
+    @State private var editingExam: Exam?
 
     var body: some View {
         NavigationStack {
             // 1 分ごとに描き直す(「今日」の位置や残り時間がずれないように)
             TimelineView(.periodic(from: .now, by: 60)) { timeline in
-                MonthCalendarView(assignments: assignments, now: timeline.date,
+                MonthCalendarView(assignments: assignments, exams: exams, now: timeline.date,
                                   onEdit: { editing = $0 },
+                                  onEditExam: { editingExam = $0 },
                                   onToggle: { AssignmentActions.toggleDone($0, in: context) })
             }
             .navigationTitle("カレンダー")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $editing) { assignment in AssignmentEditView(assignment: assignment) }
+            .sheet(item: $editingExam) { exam in ExamEditView(exam: exam) }
         }
     }
 }
@@ -30,28 +34,34 @@ struct GanttTabView: View {
     // 未完了だけを、締め切りが近い順に取り出す
     @Query(filter: #Predicate<Assignment> { $0.isDone == false }, sort: \Assignment.dueDate)
     private var pending: [Assignment]
+    @Query(sort: \Exam.date) private var exams: [Exam]
     @State private var editing: Assignment?
+    @State private var editingExam: Exam?
 
     var body: some View {
         NavigationStack {
             TimelineView(.periodic(from: .now, by: 60)) { timeline in
-                GanttChartView(subjects: subjects, assignments: pending, now: timeline.date,
-                               onEdit: { editing = $0 })
+                GanttChartView(subjects: subjects, assignments: pending, exams: exams, now: timeline.date,
+                               onEdit: { editing = $0 }, onEditExam: { editingExam = $0 })
             }
             .navigationTitle("ガントチャート")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $editing) { assignment in AssignmentEditView(assignment: assignment) }
+            .sheet(item: $editingExam) { exam in ExamEditView(exam: exam) }
         }
     }
 }
 
 // MARK: - 月のカレンダー
 
-/// 月のカレンダー。締め切りがある日に科目の色の点が付き、日を押すとその日の提出物が下に出る
+/// 月のカレンダー。締め切りがある日に科目の色の点、テストの日に角帽の印が付き、
+/// 日を押すとその日の提出物とテストが下に出る
 struct MonthCalendarView: View {
     let assignments: [Assignment]
+    let exams: [Exam]
     let now: Date
     let onEdit: (Assignment) -> Void
+    let onEditExam: (Exam) -> Void
     let onToggle: (Assignment) -> Void
 
     private let calendar = Calendar.current
@@ -65,8 +75,14 @@ struct MonthCalendarView: View {
         Dictionary(grouping: assignments) { calendar.startOfDay(for: $0.dueDate) }
     }
 
+    /// テストの日(0:00)ごとにまとめたテスト
+    private var examsByDay: [Date: [Exam]] {
+        Dictionary(grouping: exams) { calendar.startOfDay(for: $0.date) }
+    }
+
     var body: some View {
         let byDay = byDay
+        let examsByDay = examsByDay
         List {
             Section {
                 VStack(spacing: 6) {
@@ -74,11 +90,24 @@ struct MonthCalendarView: View {
                     weekdayHeader
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 7), spacing: 2) {
                         ForEach(MonthGrid.days(inMonthOf: month, calendar: calendar), id: \.self) { day in
-                            dayCell(day, items: byDay[day] ?? [])
+                            dayCell(day, items: byDay[day] ?? [], exams: examsByDay[day] ?? [])
                         }
                     }
                 }
                 .padding(.vertical, 4)
+            }
+
+            let dayExams = examsByDay[selected] ?? []
+            if !dayExams.isEmpty {
+                Section {
+                    ForEach(dayExams) { exam in
+                        ExamCard(exam: exam, now: now)
+                            .contentShape(Rectangle())
+                            .onTapGesture { onEditExam(exam) }
+                    }
+                } header: {
+                    Text("\(DeadlineText.date(selected, calendar: calendar)) のテスト")
+                }
             }
 
             Section {
@@ -144,7 +173,7 @@ struct MonthCalendarView: View {
     }
 
     /// 1 日分のマス
-    private func dayCell(_ day: Date, items: [Assignment]) -> some View {
+    private func dayCell(_ day: Date, items: [Assignment], exams: [Exam]) -> some View {
         let inMonth = calendar.isDate(day, equalTo: month, toGranularity: .month)
         let isToday = calendar.isDate(day, inSameDayAs: now)
         let isSelected = calendar.isDate(day, inSameDayAs: selected)
@@ -174,6 +203,12 @@ struct MonthCalendarView: View {
                 if items.count > 3 {
                     Text("+").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
                 }
+                // テストがある日は角帽の印(科目の色)
+                if let exam = exams.first {
+                    Image(systemName: "graduationcap.fill")
+                        .font(.system(size: 8))
+                        .foregroundStyle(Color(hex: exam.subject?.colorHex ?? "#6E56CF"))
+                }
             }
             .frame(height: 8)
         }
@@ -185,7 +220,8 @@ struct MonthCalendarView: View {
             // 前後の月の日を押したら、その月へ移る
             if !inMonth { month = MonthGrid.firstOfMonth(day, calendar: calendar) }
         }
-        .accessibilityLabel("\(DeadlineText.date(day, calendar: calendar))、提出物 \(items.count) 件")
+        .accessibilityLabel("\(DeadlineText.date(day, calendar: calendar))、提出物 \(items.count) 件"
+                            + (exams.isEmpty ? "" : "、テスト \(exams.count) 件"))
     }
 }
 
@@ -197,8 +233,11 @@ struct GanttChartView: View {
     let subjects: [Subject]
     /// 未完了の提出物(締め切りが近い順)
     let assignments: [Assignment]
+    /// テスト(日付が近い順)。科目の見出しの帯に、テストの日を印で出す
+    let exams: [Exam]
     let now: Date
     let onEdit: (Assignment) -> Void
+    let onEditExam: (Exam) -> Void
 
     private let calendar = Calendar.current
     private let dayWidth: CGFloat = 22        // 1 日分の横幅
@@ -212,26 +251,32 @@ struct GanttChartView: View {
         let id: String
         let subject: Subject?
         let items: [Assignment]
+        /// 表示範囲に入るテスト
+        let exams: [Exam]
+
+        /// 並べるときの順番。課題がある科目 → テストだけある科目 → どちらもない科目
+        var sortKey: (Int, Date, String) {
+            if let due = items.first?.dueDate { return (0, due, subject?.name ?? "") }
+            if let date = exams.first?.date { return (1, date, subject?.name ?? "") }
+            return (2, .distantFuture, subject?.name ?? "")
+        }
     }
 
-    /// 科目ごとにまとめる。課題がある科目を締め切りが近い順に上へ、ない科目は名前順で下へ並べる
+    /// 科目ごとにまとめる。課題がある科目を締め切りが近い順に上へ、テストだけある科目をその次に、
+    /// どちらもない科目は名前順で下へ並べる
     private var groups: [SubjectGroup] {
+        let shownExams = exams.filter { $0.date >= rangeStart }
         var result = subjects.map { subject in
             SubjectGroup(id: subject.uid.uuidString, subject: subject,
-                         items: assignments.filter { $0.subject?.uid == subject.uid })
+                         items: assignments.filter { $0.subject?.uid == subject.uid },
+                         exams: shownExams.filter { $0.subject?.uid == subject.uid })
         }
         let withoutSubject = assignments.filter { $0.subject == nil }
-        if !withoutSubject.isEmpty {
-            result.append(SubjectGroup(id: "none", subject: nil, items: withoutSubject))
+        let examsWithoutSubject = shownExams.filter { $0.subject == nil }
+        if !withoutSubject.isEmpty || !examsWithoutSubject.isEmpty {
+            result.append(SubjectGroup(id: "none", subject: nil, items: withoutSubject, exams: examsWithoutSubject))
         }
-        return result.sorted { a, b in
-            switch (a.items.first?.dueDate, b.items.first?.dueDate) {
-            case let (x?, y?): return x < y
-            case (_?, nil): return true
-            case (nil, _?): return false
-            case (nil, nil): return (a.subject?.name ?? "") < (b.subject?.name ?? "")
-            }
-        }
+        return result.sorted { $0.sortKey < $1.sortKey }
     }
 
     /// 表示範囲の左端(今日の 3 日前の 0:00)
@@ -246,7 +291,9 @@ struct GanttChartView: View {
                                    description: Text("提出物か科目を登録すると、ここに並びます。"))
         } else {
             let rangeStart = rangeStart
-            let rangeDays = GanttLayout.rangeDays(latestDue: assignments.map(\.dueDate).max(), rangeStart: rangeStart)
+            // いちばん遠い締め切りかテストの日が入るように、表示する日数を決める
+            let latest = (assignments.map(\.dueDate) + groups.flatMap(\.exams).map(\.date)).max()
+            let rangeDays = GanttLayout.rangeDays(latestDue: latest, rangeStart: rangeStart)
             let days = (0..<rangeDays).compactMap { calendar.date(byAdding: .day, value: $0, to: rangeStart) }
             let totalHeight = CGFloat(groups.count) * subjectHeight + CGFloat(assignments.count) * rowHeight
 
@@ -268,7 +315,7 @@ struct GanttChartView: View {
                             .frame(width: CGFloat(rangeDays) * dayWidth, alignment: .leading)
                         }
                     }
-                    Text("科目ごとに、未完了の提出物を並べています。棒は着手日(決めていなければ登録した日)から締め切りまで、赤い縦線が今です。行を押すと編集できます。")
+                    Text("科目ごとに、未完了の提出物を並べています。棒は着手日(決めていなければ登録した日)から締め切りまで、赤い縦線が今、角帽の印はテストの日です。行や印を押すと編集できます。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal)
@@ -294,6 +341,11 @@ struct GanttChartView: View {
                         .font(.caption.bold())
                         .lineLimit(1)
                     Spacer(minLength: 2)
+                    if !group.exams.isEmpty {
+                        Image(systemName: "graduationcap.fill")
+                            .font(.caption2)
+                            .foregroundStyle(color(of: group.subject))
+                    }
                     Text(group.items.isEmpty ? "なし" : "\(group.items.count)")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -302,7 +354,7 @@ struct GanttChartView: View {
                 .padding(.trailing, 6)
                 .frame(width: labelWidth, height: subjectHeight, alignment: .leading)
                 .background(color(of: group.subject).opacity(0.14))
-                .opacity(group.items.isEmpty ? 0.6 : 1)
+                .opacity(group.items.isEmpty && group.exams.isEmpty ? 0.6 : 1)
 
                 ForEach(group.items) { assignment in
                     VStack(alignment: .leading, spacing: 1) {
@@ -368,15 +420,22 @@ struct GanttChartView: View {
     private func bars(_ groups: [SubjectGroup], rangeStart: Date, rangeDays: Int) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(groups) { group in
-                // 科目の見出しの帯。提出物がない科目は、ここに「未完了の提出物なし」と出す
+                // 科目の見出しの帯。テストの日に角帽の印を置く。
+                // 提出物もテストもない科目は、ここに「未完了の提出物なし」と出す
                 ZStack(alignment: .leading) {
                     Rectangle().fill(color(of: group.subject).opacity(0.14))
-                    if group.items.isEmpty {
+                    if group.items.isEmpty && group.exams.isEmpty {
                         Text("未完了の提出物なし")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .fixedSize()
                             .offset(x: 3.5 * dayWidth)   // 「今」の線の少し右
+                    }
+                    ForEach(group.exams) { exam in
+                        if let offset = GanttLayout.markerOffset(date: exam.date, rangeStart: rangeStart, rangeDays: rangeDays) {
+                            examMarker(exam, color: color(of: group.subject))
+                                .offset(x: CGFloat(offset) * dayWidth - 8)   // 印の中心をテストの日時に合わせる
+                        }
                     }
                 }
                 .frame(height: subjectHeight)
@@ -387,6 +446,24 @@ struct GanttChartView: View {
                 }
             }
         }
+    }
+
+    /// テストの日の印(角帽とテスト名)。押すとテストの編集画面が開く
+    private func examMarker(_ exam: Exam, color: Color) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "graduationcap.fill")
+                .font(.caption)
+                .foregroundStyle(.white)
+                .frame(width: 16, height: 16)
+                .background(color, in: Circle())
+            Text(exam.title)
+                .font(.caption2.bold())
+                .foregroundStyle(color)
+        }
+        .fixedSize()
+        .contentShape(Rectangle())
+        .onTapGesture { onEditExam(exam) }
+        .accessibilityLabel("テスト \(exam.title)、\(DeadlineText.dateTime(exam.date, calendar: calendar))")
     }
 
     /// 提出物 1 件分の横棒

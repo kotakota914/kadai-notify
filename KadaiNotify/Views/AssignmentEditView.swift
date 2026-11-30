@@ -20,6 +20,12 @@ struct AssignmentEditView: View {
     @State private var kindChosen: Bool
     /// ランク(重要さ)。nil = なし
     @State private var rank: AssignmentRank?
+    /// サブタスク(やること)
+    @State private var subtasks: [Subtask]
+    /// 追加しようとしているサブタスクの名前
+    @State private var newSubtaskTitle = ""
+    /// 提出先のページの URL(入力中の文字)
+    @State private var linkText: String
     /// 着手日を決めるか
     @State private var hasStart: Bool
     @State private var startDate: Date
@@ -37,6 +43,8 @@ struct AssignmentEditView: View {
         _kind = State(initialValue: assignment?.kind ?? .assignment)
         _kindChosen = State(initialValue: assignment?.kindRaw != nil)
         _rank = State(initialValue: assignment?.rank)
+        _subtasks = State(initialValue: assignment?.subtasks ?? [])
+        _linkText = State(initialValue: assignment?.linkURL ?? "")
         _hasStart = State(initialValue: assignment?.startDate != nil)
         _startDate = State(initialValue: assignment?.startDate ?? Self.defaultStart())
         _useCustomRules = State(initialValue: assignment?.reminderRules != nil)
@@ -46,6 +54,20 @@ struct AssignmentEditView: View {
     private var canSave: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !subjectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && linkIsValid
+    }
+
+    /// 提出先の欄が空か、Web ページのアドレスとして正しいか
+    private var linkIsValid: Bool {
+        linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || WebLink.validURL(linkText) != nil
+    }
+
+    /// 入力欄のサブタスクを一覧に足す
+    private func addSubtask() {
+        let title = newSubtaskTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        subtasks.append(Subtask(title: title))
+        newSubtaskTitle = ""
     }
 
     /// 着手日の初期値: 今日の 9:00。もう過ぎていれば明日の 9:00
@@ -91,6 +113,55 @@ struct AssignmentEditView: View {
                     DatePicker("締め切り", selection: $dueDate)
                     TextField("メモ(提出方法など)", text: $memo, axis: .vertical)
                         .lineLimit(2...6)
+                }
+
+                Section {
+                    // $subtasks: 一覧の中身を、行ごとに直接書き換えられるようにした「つながり(Binding)」
+                    ForEach($subtasks) { $item in
+                        HStack {
+                            Button { item.isDone.toggle() } label: {
+                                Image(systemName: item.isDone ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(item.isDone ? Color.green : Color.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            TextField("やること", text: $item.title)
+                                .strikethrough(item.isDone)
+                        }
+                    }
+                    .onDelete { subtasks.remove(atOffsets: $0) }
+                    HStack {
+                        TextField("やることを追加(例: 下書き)", text: $newSubtaskTitle)
+                            .onSubmit(addSubtask)
+                        Button("追加", action: addSubtask)
+                            .buttonStyle(.borderless)
+                            .disabled(newSubtaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                } header: {
+                    let progress = Subtask.progress(subtasks)
+                    Text(subtasks.isEmpty ? "やること(サブタスク)" : "やること(\(progress.done) / \(progress.total))")
+                } footer: {
+                    Text("提出物を小分けにすると、進み具合が一覧に出ます。左にスワイプで削除。")
+                }
+
+                Section {
+                    TextField("https://…", text: $linkText)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if let url = WebLink.validURL(linkText).flatMap(URL.init(string:)) {
+                        // Link: 押すと Safari でそのページを開く部品
+                        Link(destination: url) {
+                            Label("ページを開く", systemImage: "safari")
+                        }
+                    }
+                } header: {
+                    Text("提出先のページ")
+                } footer: {
+                    if linkIsValid {
+                        Text("Moodle などの提出ページのアドレスを入れておくと、一覧で長押ししてすぐ開けます。")
+                    } else {
+                        Text("「https://」で始まるアドレスを入れてください。").foregroundStyle(.red)
+                    }
                 }
 
                 Section {
@@ -163,6 +234,10 @@ struct AssignmentEditView: View {
         // 自分で選んだときだけ種類を保存する(選んでいなければ、課題名からの推測のままにする)
         if kindChosen { target.kind = kind }
         target.rank = rank
+        // 入力欄に書いたまま「追加」を押していないサブタスクも入れる
+        addSubtask()
+        target.subtasks = Subtask.cleaned(subtasks)
+        target.linkURL = WebLink.validURL(linkText)
         target.startDate = hasStart ? startDate : nil
         target.subject = subject
         target.reminderRules = useCustomRules ? rules : nil

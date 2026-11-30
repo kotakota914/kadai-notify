@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import KadaiCore
 
 /// サンプルデータ。Xcode の画面プレビューと、シミュレーターでの確認
 /// (起動引数 -seedSampleData)だけで使う。普段のアプリでは入らない。
@@ -51,6 +52,13 @@ enum PreviewData {
             assignment.subject = subject
             assignment.isDone = done
             if done { assignment.completedAt = now }
+            if title == "第8回レポート" {
+                assignment.subtasks = [Subtask(title: "資料集め", isDone: true),
+                                       Subtask(title: "下書き", isDone: true),
+                                       Subtask(title: "清書"), Subtask(title: "提出")]
+                assignment.linkURL = "https://example.com/submit"
+                assignment.rank = .a
+            }
         }
     }
 }

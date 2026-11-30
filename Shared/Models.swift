@@ -72,6 +72,10 @@ final class Assignment {
     var rankRaw: String?
     /// 着手日(取りかかり始める予定の日時)。nil なら決めていない
     var startDate: Date?
+    /// サブタスク(提出物を小分けにした作業)の JSON。nil ならなし
+    var subtasksData: Data?
+    /// 提出先のページの URL。nil ならなし
+    var linkURL: String?
 
     var subject: Subject?
     var template: RecurringTemplate?
@@ -102,6 +106,12 @@ final class Assignment {
     var rank: AssignmentRank? {
         get { rankRaw.flatMap(AssignmentRank.init(rawValue:)) }
         set { rankRaw = newValue?.rawValue }
+    }
+
+    /// サブタスク。例: 「資料集め」「下書き」「提出」
+    var subtasks: [Subtask] {
+        get { Subtask.decodeList(subtasksData) }
+        set { subtasksData = Subtask.encodeList(newValue) }
     }
 
     /// 通知の識別に使う文字列

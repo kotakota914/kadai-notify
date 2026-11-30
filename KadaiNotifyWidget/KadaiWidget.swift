@@ -1,12 +1,17 @@
 import WidgetKit
 import SwiftUI
 import SwiftData
+import AppIntents
 import KadaiCore
 
-// ホーム画面ウィジェット。アプリと同じデータベース(App Group の共有フォルダ)を読んで表示するだけ。
+// ホーム画面とロック画面のウィジェット。アプリと同じデータベース(App Group の共有フォルダ)を読んで表示する。
+// ホーム画面の「次の締め切り」は、丸ボタンを押すとアプリを開かずに完了にできる(CompleteAssignmentIntent)。
+
+// MARK: - 次の締め切り
 
 /// ウィジェットに出す 1 件分(データベースから取り出した写し)
 struct WidgetTask: Hashable {
+    let id: String
     let subject: String
     let title: String
     let due: Date
@@ -22,9 +27,9 @@ struct KadaiEntry: TimelineEntry {
     static let sample = KadaiEntry(
         date: .now,
         tasks: [
-            WidgetTask(subject: "情報システム", title: "第8回レポート", due: .now.addingTimeInterval(3 * 3600), colorHex: "#0090FF"),
-            WidgetTask(subject: "論理回路", title: "演習課題5", due: .now.addingTimeInterval(30 * 3600), colorHex: "#30A46C"),
-            WidgetTask(subject: "PD入門", title: "振り返りシート", due: .now.addingTimeInterval(80 * 3600), colorHex: "#E5484D"),
+            WidgetTask(id: "1", subject: "情報システム", title: "第8回レポート", due: .now.addingTimeInterval(3 * 3600), colorHex: "#0090FF"),
+            WidgetTask(id: "2", subject: "論理回路", title: "演習課題5", due: .now.addingTimeInterval(30 * 3600), colorHex: "#30A46C"),
+            WidgetTask(id: "3", subject: "PD入門", title: "振り返りシート", due: .now.addingTimeInterval(80 * 3600), colorHex: "#E5484D"),
         ],
         pendingCount: 3)
 }
@@ -60,7 +65,7 @@ struct KadaiProvider: TimelineProvider {
                                                      sortBy: [SortDescriptor(\.dueDate)])
         let pending = (try? context.fetch(descriptor)) ?? []
         let tasks = pending.prefix(3).map {
-            WidgetTask(subject: $0.subject?.name ?? "", title: $0.title, due: $0.dueDate,
+            WidgetTask(id: $0.key, subject: $0.subject?.name ?? "", title: $0.title, due: $0.dueDate,
                        colorHex: $0.subject?.colorHex ?? "#999999")
         }
         return KadaiEntry(date: now, tasks: Array(tasks), pendingCount: pending.count)
@@ -72,27 +77,43 @@ struct KadaiWidgetView: View {
     let entry: KadaiEntry
 
     var body: some View {
-        Group {
-            if entry.tasks.isEmpty {
-                VStack(spacing: 6) {
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.largeTitle)
-                    Text("提出物はありません")
-                        .font(.caption.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if family == .systemSmall {
+        // ロック画面(accessory)は、iOS が色を決めるので背景を付けない
+        switch family {
+        case .accessoryCircular:
+            circular.containerBackground(for: .widget) { Color.clear }
+        case .accessoryRectangular:
+            rectangular.containerBackground(for: .widget) { Color.clear }
+        case .accessoryInline:
+            inline.containerBackground(for: .widget) { Color.clear }
+        default:
+            system
+                .foregroundStyle(.white)
+                .containerBackground(for: .widget) { Self.background(for: entry) }
+        }
+    }
+
+    // MARK: ホーム画面
+
+    @ViewBuilder
+    private var system: some View {
+        if entry.tasks.isEmpty {
+            VStack(spacing: 6) {
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.largeTitle)
+                Text("提出物はありません")
+                    .font(.caption.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if family == .systemSmall {
+            hero(entry.tasks[0])
+        } else {
+            HStack(alignment: .top, spacing: 12) {
                 hero(entry.tasks[0])
-            } else {
-                HStack(alignment: .top, spacing: 12) {
-                    hero(entry.tasks[0])
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    rest
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                rest
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .foregroundStyle(.white)
     }
 
     /// 背景。いちばん近い提出物の状態で色を変える(期限切れ = 赤、今日 = オレンジ、それ以外 = 科目の色)
@@ -110,13 +131,29 @@ struct KadaiWidgetView: View {
         return WidgetBackdrop(base: base, symbol: "bell.fill")
     }
 
+    /// 丸ボタン。押すと、アプリを開かずにその提出物を完了にする
+    private func checkButton(_ task: WidgetTask, size: Font) -> some View {
+        Button(intent: CompleteAssignmentIntent(taskID: task.id)) {
+            Image(systemName: "circle")
+                .font(size.weight(.semibold))
+                .padding(2)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(task.title) を完了にする")
+    }
+
     /// いちばん近い 1 件を大きく見せる
     private func hero(_ task: WidgetTask) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Label("次の締め切り", systemImage: "bell.fill")
-                .font(.caption2.weight(.semibold))
-                .opacity(0.85)
-            Spacer(minLength: 4)
+            HStack(alignment: .top) {
+                Label("次の締め切り", systemImage: "bell.fill")
+                    .font(.caption2.weight(.semibold))
+                    .opacity(0.85)
+                Spacer(minLength: 2)
+                checkButton(task, size: .title3)
+            }
+            Spacer(minLength: 2)
             Text(DeadlineText.remaining(until: task.due, now: entry.date))
                 .font(.system(size: 26, weight: .heavy, design: .rounded))
                 .minimumScaleFactor(0.6)
@@ -145,21 +182,79 @@ struct KadaiWidgetView: View {
                     .opacity(0.8)
             }
             ForEach(Array(entry.tasks.dropFirst().enumerated()), id: \.offset) { _, task in
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(task.title)
-                        .font(.caption.bold())
-                        .lineLimit(1)
-                    Text("\(DeadlineText.remaining(until: task.due, now: entry.date)) ・ \(task.subject)")
-                        .font(.caption2)
-                        .opacity(0.8)
-                        .lineLimit(1)
+                HStack(spacing: 6) {
+                    checkButton(task, size: .subheadline)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(task.title)
+                            .font(.caption.bold())
+                            .lineLimit(1)
+                        Text("\(DeadlineText.remaining(until: task.due, now: entry.date)) ・ \(task.subject)")
+                            .font(.caption2)
+                            .opacity(0.8)
+                            .lineLimit(1)
+                    }
                 }
                 .padding(.vertical, 5)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
             }
             Spacer(minLength: 0)
+        }
+    }
+
+    // MARK: ロック画面
+
+    /// 丸: 未完了の件数
+    private var circular: some View {
+        ZStack {
+            AccessoryWidgetBackground()
+            VStack(spacing: -1) {
+                Image(systemName: "bell.fill")
+                    .font(.system(size: 10))
+                Text("\(entry.pendingCount)")
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .minimumScaleFactor(0.6)
+                    .widgetAccentable()
+                Text("件")
+                    .font(.system(size: 9))
+            }
+        }
+        .accessibilityLabel("未完了の提出物 \(entry.pendingCount) 件")
+    }
+
+    /// 長方形: 次の締め切り
+    @ViewBuilder
+    private var rectangular: some View {
+        if let task = entry.tasks.first {
+            VStack(alignment: .leading, spacing: 1) {
+                Label(DeadlineText.remaining(until: task.due, now: entry.date), systemImage: "bell.fill")
+                    .font(.headline)
+                    .lineLimit(1)
+                    .widgetAccentable()
+                Text(task.title)
+                    .font(.caption)
+                    .lineLimit(1)
+                Text(task.subject.isEmpty ? "未完了 \(entry.pendingCount) 件" : "\(task.subject) ・ 未完了 \(entry.pendingCount) 件")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Label("提出物はありません", systemImage: "checkmark.seal.fill")
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// 1 行(時計の上): 「あと 3 時間 第8回レポート」
+    @ViewBuilder
+    private var inline: some View {
+        if let task = entry.tasks.first {
+            Label("\(DeadlineText.remaining(until: task.due, now: entry.date)) \(task.title)", systemImage: "bell.fill")
+        } else {
+            Label("提出物はありません", systemImage: "checkmark.seal")
         }
     }
 }
@@ -188,15 +283,15 @@ struct KadaiWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: KadaiProvider()) { entry in
             KadaiWidgetView(entry: entry)
-                .containerBackground(for: .widget) { KadaiWidgetView.background(for: entry) }
         }
         .configurationDisplayName("次の締め切り")
-        .description("締め切りが近い提出物を表示します。")
-        .supportedFamilies([.systemSmall, .systemMedium])
+        .description("締め切りが近い提出物を表示します。丸を押すと完了にできます。")
+        .supportedFamilies([.systemSmall, .systemMedium,
+                            .accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
 }
 
-// MARK: - テストまでの日数のウィジェット
+// MARK: - テストまでの日数
 
 /// ウィジェットに出すテスト 1 件分
 struct WidgetExam: Hashable {
@@ -259,29 +354,44 @@ struct ExamWidgetView: View {
     }
 
     var body: some View {
+        switch family {
+        case .accessoryCircular:
+            circular.containerBackground(for: .widget) { Color.clear }
+        case .accessoryRectangular:
+            rectangular.containerBackground(for: .widget) { Color.clear }
+        case .accessoryInline:
+            inline.containerBackground(for: .widget) { Color.clear }
+        default:
+            system
+                .foregroundStyle(.white)
+                .containerBackground(for: .widget) { Self.background(for: entry) }
+        }
+    }
+
+    // MARK: ホーム画面
+
+    @ViewBuilder
+    private var system: some View {
         let exams = Self.upcoming(entry)
-        Group {
-            if exams.isEmpty {
-                VStack(spacing: 6) {
-                    Image(systemName: "graduationcap.fill")
-                        .font(.largeTitle)
-                    Text("テストの予定はありません")
-                        .font(.caption.weight(.semibold))
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if family == .systemSmall {
+        if exams.isEmpty {
+            VStack(spacing: 6) {
+                Image(systemName: "graduationcap.fill")
+                    .font(.largeTitle)
+                Text("テストの予定はありません")
+                    .font(.caption.weight(.semibold))
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if family == .systemSmall {
+            hero(exams[0])
+        } else {
+            HStack(alignment: .top, spacing: 12) {
                 hero(exams[0])
-            } else {
-                HStack(alignment: .top, spacing: 12) {
-                    hero(exams[0])
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    rest(Array(exams.dropFirst()))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                rest(Array(exams.dropFirst()))
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .foregroundStyle(.white)
     }
 
     /// 背景。次のテストが近いほど強い色にする(前日・当日 = 赤、3 日以内 = オレンジ、それ以外 = 科目の色)
@@ -377,6 +487,73 @@ struct ExamWidgetView: View {
             Spacer(minLength: 0)
         }
     }
+
+    // MARK: ロック画面
+
+    /// 丸: 次のテストまでの日数
+    private var circular: some View {
+        ZStack {
+            AccessoryWidgetBackground()
+            if let exam = Self.upcoming(entry).first {
+                let days = daysLeft(exam)
+                if days >= 2 {
+                    VStack(spacing: -3) {
+                        Text("\(days)")
+                            .font(.system(size: 24, weight: .heavy, design: .rounded))
+                            .minimumScaleFactor(0.6)
+                            .widgetAccentable()
+                        Text("日")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                } else {
+                    Text(days == 1 ? "明日" : "今日")
+                        .font(.system(size: 15, weight: .heavy, design: .rounded))
+                        .widgetAccentable()
+                }
+            } else {
+                Image(systemName: "graduationcap")
+                    .font(.title3)
+            }
+        }
+    }
+
+    /// 長方形: 次のテスト
+    @ViewBuilder
+    private var rectangular: some View {
+        if let exam = Self.upcoming(entry).first {
+            VStack(alignment: .leading, spacing: 1) {
+                Label("テストまで \(ExamCountdown.text(until: exam.date, now: entry.date, calendar: .current))",
+                      systemImage: "graduationcap.fill")
+                    .font(.headline)
+                    .lineLimit(1)
+                    .widgetAccentable()
+                Text(exam.title)
+                    .font(.caption)
+                    .lineLimit(1)
+                Text(exam.subject.isEmpty ? DeadlineText.dateTime(exam.date, calendar: .current)
+                                          : "\(exam.subject) ・ \(DeadlineText.dateTime(exam.date, calendar: .current))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Label("テストの予定はありません", systemImage: "graduationcap")
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// 1 行(時計の上): 「期末試験 あと 12 日」
+    @ViewBuilder
+    private var inline: some View {
+        if let exam = Self.upcoming(entry).first {
+            Label("\(exam.title) \(ExamCountdown.text(until: exam.date, now: entry.date, calendar: .current))",
+                  systemImage: "graduationcap.fill")
+        } else {
+            Label("テストの予定はありません", systemImage: "graduationcap")
+        }
+    }
 }
 
 struct ExamWidget: Widget {
@@ -385,11 +562,11 @@ struct ExamWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: ExamProvider()) { entry in
             ExamWidgetView(entry: entry)
-                .containerBackground(for: .widget) { ExamWidgetView.background(for: entry) }
         }
         .configurationDisplayName("テストまでの日数")
         .description("次のテストまで、あと何日かを表示します。")
-        .supportedFamilies([.systemSmall, .systemMedium])
+        .supportedFamilies([.systemSmall, .systemMedium,
+                            .accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
 }
 
@@ -405,4 +582,10 @@ struct KadaiWidgetBundle: WidgetBundle {
     KadaiWidget()
 } timeline: {
     KadaiEntry.sample
+}
+
+#Preview(as: .accessoryRectangular) {
+    ExamWidget()
+} timeline: {
+    ExamEntry.sample
 }

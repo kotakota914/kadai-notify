@@ -80,6 +80,12 @@ public enum GanttLayout {
                         endsAfterRange: rawEnd > total)
     }
 
+    /// ある日時(テストの日など)が、表示範囲の左端から何日目に来るか。表示範囲の外なら nil
+    public static func markerOffset(date: Date, rangeStart: Date, rangeDays: Int) -> Double? {
+        let offset = date.timeIntervalSince(rangeStart) / day
+        return offset >= 0 && offset <= Double(rangeDays) ? offset : nil
+    }
+
     /// 表示範囲の日数。いちばん遠い締め切りが入るように伸ばすが、短すぎ・長すぎにはしない。
     public static func rangeDays(latestDue: Date?, rangeStart: Date,
                                  minDays: Int = 28, maxDays: Int = 180) -> Int {
